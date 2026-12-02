@@ -40,7 +40,6 @@ final class MouseIdleHook {
     private static MouseIdleHook instance;
 
     private final XposedInterface xposed;
-    private final Context context;
     private final SharedPreferences preferences;
     private final Object lock = KeyboardHook.INPUT_LOCK;
     private final WeakHashMap<Object, TimerState> timers = new WeakHashMap<>();
@@ -71,6 +70,7 @@ final class MouseIdleHook {
     private boolean filterActive;
     private boolean mouseEnabled;
     private Runnable forceReset;
+    private Context receiverContext;
     private BroadcastReceiver receiver;
     private boolean disposed;
     private int pendingResets;
@@ -91,7 +91,6 @@ final class MouseIdleHook {
     private MouseIdleHook(XposedInterface xposed, ClassLoader loader, Context context, boolean[] savedState)
             throws Throwable {
         this.xposed = xposed;
-        this.context = context;
         instance = this;
         preferences = xposed.getRemotePreferences(SettingsApp.GROUP);
         KeyboardHook.Layout layout = KeyboardHook.layout(loader);
@@ -520,12 +519,32 @@ final class MouseIdleHook {
         ResetReceiver receiver = new ResetReceiver();
         IntentFilter actions = new IntentFilter(SettingsApp.RESET_TOUCHES);
         actions.addAction(SettingsApp.RELEASE_MOUSE);
-        context.registerReceiver(receiver, actions,
-                SettingsApp.RESET_PERMISSION, main,
-                Build.VERSION.SDK_INT >= 33 ? Context.RECEIVER_EXPORTED : 0);
-        this.receiver = receiver;
+        Runnable register = () -> {
+            synchronized (lock) {
+                if (disposed) return;
+                try {
+                    Context appContext = context.getApplicationContext();
+                    Context target = appContext != null ? appContext : context;
+                    target.registerReceiver(receiver, actions,
+                            SettingsApp.RESET_PERMISSION, main,
+                            Build.VERSION.SDK_INT >= 33 ? Context.RECEIVER_EXPORTED : 0);
+                    this.receiverContext = target;
+                    this.receiver = receiver;
+                    xposed.log(Log.INFO, TAG, "signature-protected touch reset receiver installed");
+                } catch (Throwable error) {
+                    xposed.log(Log.ERROR, TAG, "touch reset receiver unavailable; existing hooks unchanged", error);
+                }
+            }
+        };
+        if (context.getApplicationContext() != null) {
+            register.run();
+        } else {
+            // Application.attach runs before LoadedApk calls setOuterContext(app).
+            // Registering before that keys the receiver under ContextImpl and makes
+            // later unregisterReceiver fail during hot reload.
+            main.post(register);
+        }
         forceReset = () -> receiver.reset(code -> {});
-        xposed.log(Log.INFO, TAG, "signature-protected touch reset receiver installed");
     }
 
     static boolean canReload() throws ReflectiveOperationException {
@@ -543,7 +562,11 @@ final class MouseIdleHook {
             MouseIdleHook old = instance;
             old.disposed = true;
             old.installed = false;
-            if (old.receiver != null) old.context.unregisterReceiver(old.receiver);
+            if (old.receiver != null) {
+                old.receiverContext.unregisterReceiver(old.receiver);
+                old.receiver = null;
+                old.receiverContext = null;
+            }
             if (old.preferences != null && old.listener != null) {
                 old.preferences.unregisterOnSharedPreferenceChangeListener(old.listener);
             }
