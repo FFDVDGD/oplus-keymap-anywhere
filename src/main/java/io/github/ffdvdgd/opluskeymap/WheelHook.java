@@ -29,6 +29,7 @@ final class WheelHook implements DirectionalWheel.Backend {
     private static final String TAG = "GameHubWheels";
     private static volatile WheelHook instance;
     private final XposedInterface xposed;
+    private final boolean compact;
     private final Map<Object, DirectionalWheel> wheels = new IdentityHashMap<>();
     private final ThreadLocal<Boolean> adding = new ThreadLocal<>();
     private final ThreadLocal<Dispatch> dispatch = new ThreadLocal<>();
@@ -37,6 +38,7 @@ final class WheelHook implements DirectionalWheel.Backend {
     private final Object ban;
     private final Object conversion;
     private final Field contacts;
+    private final Field configListField;
     private final Method configurations;
     private final Method type;
     private final Method combine;
@@ -49,10 +51,15 @@ final class WheelHook implements DirectionalWheel.Backend {
     private final Method alternative;
     private final Method convertible;
     private final Method keyboardAllowed;
+    private final Field keyboardAllowedField;
     private final Method contactId;
     private final Method contactCode;
     private final Method contactTool;
     private final Method contactPoint;
+    private final Field contactIdField;
+    private final Field contactCodeField;
+    private final Field contactToolField;
+    private final Field contactPointField;
     private final Constructor<?> point;
     private final Method convert;
     private final Method jitter;
@@ -63,6 +70,8 @@ final class WheelHook implements DirectionalWheel.Backend {
     private final Object inputService;
     private final Method inject;
     private final float fastOffset;
+    private final Method getGameState;
+    private final Field gamePkg;
     private final DirectionalWheel.Scheduler scheduler;
     private final HandlerThread worker;
     private final Handler handler;
@@ -87,25 +96,41 @@ final class WheelHook implements DirectionalWheel.Backend {
 
     private WheelHook(XposedInterface xposed, ClassLoader loader) throws ReflectiveOperationException {
         this.xposed = xposed;
-        boolean named = KeyboardHook.keyboardManager(loader).getName().equals(BASE + "KeyboardManager");
-        Class<?> touchType = loader.loadClass(BASE + "TouchControlManagerNew");
-        Class<?> configType = loader.loadClass(BASE + "edit.manager.KeyMouseConfigManager");
-        Class<?> banType = loader.loadClass(BASE + (named ? "a" : "b"));
-        Class<?> conversionType = loader.loadClass(named ? BASE + "util.KeyCodeConversion" : "wf0.a");
-        Class<?> contactType = loader.loadClass(BASE + "TouchControlManagerNew$" + (named ? "b" : "c"));
+        KeyboardHook.Layout layout = KeyboardHook.layout(loader);
+        compact = layout == KeyboardHook.Layout.COMPACT;
+        boolean named = layout == KeyboardHook.Layout.NAMED;
+        Class<?> touchType = KeyboardHook.touchControl(loader, layout);
+        Class<?> configType = loader.loadClass(BASE + (compact ? "edit.manager.a" : "edit.manager.KeyMouseConfigManager"));
+        Class<?> banType = compact ? loader.loadClass("pjh") : loader.loadClass(BASE + (named ? "a" : "b"));
+        Class<?> conversionType = compact ? null
+                : loader.loadClass(named ? BASE + "util.KeyCodeConversion" : "wf0.a");
+        Class<?> contactType = compact ? loader.loadClass("kyf")
+                : loader.loadClass(BASE + "TouchControlManagerNew$" + (named ? "b" : "c"));
         Class<?> pointType = loader.loadClass(BASE + "PointF");
         Class<?> listener = loader.loadClass("android.hardware.input.OplusInputManager$InputFilterListener");
         touch = singleton(touchType);
-        config = singleton(configType);
-        ban = singleton(banType);
-        conversion = singleton(conversionType);
+        config = compact ? null : singleton(configType);
+        ban = compact ? null : singleton(banType);
+        conversion = compact ? null : singleton(conversionType);
         contacts = touchType.getDeclaredField("c");
         if (!List.class.isAssignableFrom(contacts.getType()) || !Modifier.isStatic(contacts.getModifiers())) {
             throw new NoSuchFieldException("touch contacts type changed");
         }
         contacts.setAccessible(true);
-        configurations = method(configType, "z");
-        lookup = method(configType, "u", int.class);
+        if (compact) {
+            configListField = configType.getDeclaredField("b");
+            if (!List.class.isAssignableFrom(configListField.getType())
+                    || !Modifier.isStatic(configListField.getModifiers())) {
+                throw new NoSuchFieldException("compact config list changed");
+            }
+            configListField.setAccessible(true);
+            configurations = null;
+            lookup = staticMethod(configType, "h", int.class);
+        } else {
+            configListField = null;
+            configurations = method(configType, "z");
+            lookup = method(configType, "u", int.class);
+        }
         Class<?> mappingType = lookup.getReturnType();
         type = method(mappingType, "getType");
         combine = method(mappingType, "getCombineContent");
@@ -117,33 +142,64 @@ final class WheelHook implements DirectionalWheel.Backend {
         keyX = method(keyType, "getKeyX");
         keyY = method(keyType, "getKeyY");
         content = method(keyType, "getContent");
-        alternative = method(conversionType, "a", int.class);
-        convertible = method(conversionType, "e", int.class);
-        keyboardAllowed = method(banType, named ? "a" : "b");
-        contactId = method(contactType, "a");
-        contactPoint = method(contactType, "b");
-        contactCode = method(contactType, "c");
-        contactTool = method(contactType, "d");
         point = pointType.getDeclaredConstructor(float.class, float.class);
-        convert = method(touchType, named ? "F" : "H", pointType);
-        jitter = method(touchType, named ? "y" : "A", pointType);
-        jitterOffset = method(touchType, named ? "x" : "z", float.class);
-        down = method(touchType, named ? "N" : "P", int.class, pointType, int.class,
-                boolean.class, Integer.class);
-        move = method(touchType, named ? "P" : "R", pointType, int.class, boolean.class);
-        up = method(touchType, named ? "Q" : "S", int.class, pointType, int.class,
-                boolean.class, InputEvent.class, Integer.class);
-        Class<?> device = loader.loadClass("com.coloros.gamespaceui.utils." + (named ? "u" : "y"));
-        Class<?> geometry = loader.loadClass(named ? "cc0.a" : "wf0.b");
-        fastOffset = (Float) method(geometry,
-                (Boolean) method(device, "b").invoke(singleton(device)) ? "e" : "f")
-                .invoke(singleton(geometry));
-        Class<?> shoulder = loader.loadClass("com.oplus.games.shoulderkey.ShoulderKeyLibUtil");
-        Object inputManager = method(shoulder, "c").invoke(singleton(shoulder));
-        Field service = inputManager.getClass().getDeclaredField("mIOplusInputManager");
-        service.setAccessible(true);
-        inputService = service.get(inputManager);
-        if (inputService == null) throw new IllegalStateException("OPlus input service unavailable");
+        if (compact) {
+            alternative = null;
+            convertible = null;
+            keyboardAllowed = null;
+            keyboardAllowedField = staticVolatileField(banType, "i", boolean.class);
+            contactId = null;
+            contactPoint = null;
+            contactCode = null;
+            contactTool = null;
+            contactIdField = instanceField(contactType, "a", int.class);
+            contactCodeField = instanceField(contactType, "b", int.class);
+            contactPointField = instanceField(contactType, "c", pointType);
+            contactToolField = instanceField(contactType, "d", int.class);
+            convert = staticMethod(touchType, "i", pointType);
+            jitter = staticMethod(touchType, "h", pointType);
+            jitterOffset = staticMethod(touchType, "g", float.class);
+            down = staticMethod(touchType, "n", int.class, pointType, int.class, boolean.class, Integer.class);
+            move = staticMethod(touchType, "p", pointType, int.class, boolean.class);
+            up = staticMethod(touchType, "q", touchType, int.class, pointType, int.class,
+                    InputEvent.class, Integer.class, int.class);
+            Class<?> gameState = loader.loadClass("q63");
+            getGameState = staticMethod(gameState, "a");
+            if (getGameState.getReturnType() != gameState) {
+                throw new NoSuchMethodException("compact game state getter changed");
+            }
+            gamePkg = instanceField(gameState, "a", String.class);
+            fastOffset = 650f;
+        } else {
+            alternative = method(conversionType, "a", int.class);
+            convertible = method(conversionType, "e", int.class);
+            keyboardAllowed = method(banType, named ? "a" : "b");
+            keyboardAllowedField = null;
+            contactId = method(contactType, "a");
+            contactPoint = method(contactType, "b");
+            contactCode = method(contactType, "c");
+            contactTool = method(contactType, "d");
+            contactIdField = null;
+            contactCodeField = null;
+            contactPointField = null;
+            contactToolField = null;
+            convert = method(touchType, named ? "F" : "H", pointType);
+            jitter = method(touchType, named ? "y" : "A", pointType);
+            jitterOffset = method(touchType, named ? "x" : "z", float.class);
+            down = method(touchType, named ? "N" : "P", int.class, pointType, int.class,
+                    boolean.class, Integer.class);
+            move = method(touchType, named ? "P" : "R", pointType, int.class, boolean.class);
+            up = method(touchType, named ? "Q" : "S", int.class, pointType, int.class,
+                    boolean.class, InputEvent.class, Integer.class);
+            Class<?> device = loader.loadClass("com.coloros.gamespaceui.utils." + (named ? "u" : "y"));
+            Class<?> geometry = loader.loadClass(named ? "cc0.a" : "wf0.b");
+            fastOffset = (Float) method(geometry,
+                    (Boolean) method(device, "b").invoke(singleton(device)) ? "e" : "f")
+                    .invoke(singleton(geometry));
+            getGameState = null;
+            gamePkg = null;
+        }
+        inputService = KeyboardHook.oplusInputService(loader, layout);
         inject = method(loader.loadClass("android.hardware.input.IOplusInputManager"),
                 "injectShoulderTouchEvent", MotionEvent.class, int.class);
 
@@ -162,6 +218,15 @@ final class WheelHook implements DirectionalWheel.Backend {
             if (!ready || result != null) return result;
             return findWheel((Integer) chain.getArg(0));
         });
+        if (compact) {
+            installCompactHooks(loader, touchType, configType, mappingType, combineType, keyType, listener);
+        } else {
+            installLegacyHooks(loader, touchType, configType, listener, named);
+        }
+    }
+
+    private void installLegacyHooks(ClassLoader loader, Class<?> touchType, Class<?> configType,
+            Class<?> listener, boolean named) throws ReflectiveOperationException {
         intercept(method(configType, "i", String.class), chain -> {
             Object result = chain.proceed();
             if (!ready || Boolean.TRUE.equals(result)) return result;
@@ -182,12 +247,12 @@ final class WheelHook implements DirectionalWheel.Backend {
             synchronized (KeyboardHook.INPUT_LOCK) {
                 if (!ready) return chain.proceed();
                 Dispatch previous = dispatch.get();
-                dispatch.set(new Dispatch());
+                dispatch.set(new Dispatch(null));
                 try {
                     return chain.proceed();
                 } finally {
                     dispatch.set(previous);
-                    if (!(Boolean) keyboardAllowed.invoke(ban)) stopAll();
+                    if (!isKeyboardAllowed()) stopAll();
                 }
             }
         });
@@ -211,27 +276,7 @@ final class WheelHook implements DirectionalWheel.Backend {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() != 0) return null;
             current.handled = true;
             if (resetting) return null;
-            try {
-                List<Key> keys = keys(mapping);
-                DirectionalWheel wheel = wheels.get(mapping);
-                if (wheel == null) {
-                    Point left = keys.stream().filter(k -> k.direction() == Direction.LEFT)
-                            .findFirst().get().point();
-                    Point right = keys.stream().filter(k -> k.direction() == Direction.RIGHT)
-                            .findFirst().get().point();
-                    wheel = new DirectionalWheel((Integer) keyCode.invoke(mapping), left.midpoint(right),
-                            fastOffset, this, scheduler, KeyboardHook.INPUT_LOCK);
-                    wheels.put(mapping, wheel);
-                }
-                for (Key key : keys) {
-                    if (key.code() != code) continue;
-                    if (event.getAction() == KeyEvent.ACTION_DOWN) wheel.down(key);
-                    else if (event.getAction() == KeyEvent.ACTION_UP) wheel.up(key.direction());
-                    break;
-                }
-            } catch (Exception error) {
-                failed(error);
-            }
+            handleWheelKey(mapping, code, event.getAction());
             return null;
         });
         intercept(method(touchType, named ? "n" : "p", listener, InputEvent.class, int.class), chain -> {
@@ -276,11 +321,7 @@ final class WheelHook implements DirectionalWheel.Backend {
             if (!ready || (Integer) chain.getArg(1) != 2) return chain.proceed();
             Object[] args = chain.getArgs().toArray();
             if (firstWheel() != null) {
-                int id = -2000;
-                List<Integer> used = new ArrayList<>();
-                for (Object mapping : mappings()) used.add((Integer) keyCode.invoke(mapping));
-                while (used.contains(id)) id--;
-                args[2] = id;
+                args[2] = nextWheelId();
             }
             Boolean previous = adding.get();
             adding.set(true);
@@ -294,6 +335,196 @@ final class WheelHook implements DirectionalWheel.Backend {
             if (!ready || !(Boolean) initialized.invoke(config)) return chain.proceed();
             return chain.proceed(new Object[] {true});
         });
+    }
+
+    private void installCompactHooks(ClassLoader loader, Class<?> touchType, Class<?> configType,
+            Class<?> mappingType, Class<?> combineType, Class<?> keyType, Class<?> listener)
+            throws ReflectiveOperationException {
+        Class<?> inputListener = KeyboardHook.inputListener(loader, touchType, KeyboardHook.Layout.COMPACT);
+        Method onInputEvent = method(inputListener, "onInputEvent", InputEvent.class, int.class);
+        Method resolvePoint = staticMethod(touchType, "f", int.class, Boolean.class);
+        Method forward = staticMethod(touchType, "c", listener, InputEvent.class, int.class);
+        Method removeContact = staticMethod(touchType, "d", int.class);
+        Method stopTasks = staticMethod(touchType, "e");
+        Class<?> floatView = loader.loadClass(BASE + "KeyMouseFloatView");
+        Method enterEdit = method(floatView, "c");
+        Class<?> keyListenerType = floatView.getDeclaredField("e").getType();
+        Method onEditorKey = method(keyListenerType, "onKeyEvent", int.class, String.class);
+        Method keyUsed = staticMethod(configType, "b", int.class);
+        Class<?> feature = loader.loadClass(BASE + "KeyMouseMappingFeature");
+        Method unsetFilter = method(feature, "unSetInputFilter");
+        Method gameStop = method(feature, "gameStop", String.class, boolean.class);
+        Class<?> views = loader.loadClass(BASE + "edit.manager.b");
+        Method cancelEdit = staticMethod(views, "c");
+        Method unselectOthers = staticMethod(views, "h", mappingType);
+        Class<?> mainView = loader.loadClass(BASE + "edit.KeyMouseMainView");
+        Class<?> editor = method(mainView, "getKeyMouseMappingMainView").getReturnType();
+        Class<?> pairType = loader.loadClass("kotlin.Pair");
+        Method pairFirst = method(pairType, "getFirst");
+        Method pairSecond = method(pairType, "getSecond");
+        Method addKey = method(editor, "h", pairType, int.class, int.class);
+        Method addConfigView = staticMethod(editor, "g", mappingType);
+        Method setWheelEnabled = method(editor, "setDirectionalWheelEnableState", boolean.class);
+        Field initFinish = staticVolatileField(configType, "d", boolean.class);
+        Constructor<?> mappingCtor = mappingType.getDeclaredConstructor(
+                int.class, String.class, float.class, float.class, combineType);
+        mappingCtor.setAccessible(true);
+        Method setKeyCode = method(keyType, "setKeyCode", int.class);
+        if (keyUsed.getReturnType() != boolean.class || addKey.getReturnType() != boolean.class) {
+            throw new NoSuchMethodException("compact wheel signatures changed");
+        }
+
+        // Extend inlined content-based duplicate check (e.g. Left/Right Shift/Ctrl/Alt) across all wheels.
+        intercept(onEditorKey, chain -> {
+            if (ready) {
+                int code = (Integer) chain.getArg(0);
+                String label = (String) chain.getArg(1);
+                if (label != null) {
+                    int duplicate = findWheelDirectionKeyCodeByContent(label);
+                    if (duplicate > 0 && duplicate != code && (Boolean) keyUsed.invoke(null, duplicate)) {
+                        return chain.proceed(new Object[] {duplicate, label});
+                    }
+                }
+            }
+            return chain.proceed();
+        });
+        // Leave screen/game/edit/ban guards in the native listener.
+        intercept(onInputEvent, chain -> {
+            Object raw = chain.getArg(0);
+            if (!ready || !(raw instanceof KeyEvent)) return chain.proceed();
+            synchronized (KeyboardHook.INPUT_LOCK) {
+                if (!ready) return chain.proceed();
+                Dispatch previous = dispatch.get();
+                dispatch.set(new Dispatch((KeyEvent) raw));
+                try {
+                    return chain.proceed();
+                } finally {
+                    dispatch.set(previous);
+                    if (!isKeyboardAllowed()) stopAll();
+                }
+            }
+        });
+        // Called inside lyf.onInputEvent only after game/screen/edit/ban guards pass (with keyCode >= 0).
+        intercept(resolvePoint, chain -> {
+            Dispatch current = dispatch.get();
+            if (!ready || current == null || current.event == null) return chain.proceed();
+            if (current.handled || current.repeated) return null;
+            int code = (Integer) chain.getArg(0);
+            if (code < 0) return chain.proceed();
+            Object mapping = lookup.invoke(null, code);
+            if (mapping == null || (Integer) type.invoke(mapping) != 2 || mapping == firstWheel()) {
+                return chain.proceed();
+            }
+            KeyEvent event = current.event;
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() != 0) {
+                current.repeated = true;
+                return null;
+            }
+            current.handled = true;
+            if (resetting) return null;
+            handleWheelKey(mapping, code, event.getAction());
+            return null;
+        });
+        intercept(forward, chain -> {
+            Dispatch current = dispatch.get();
+            return ready && current != null && current.handled ? null : chain.proceed();
+        });
+        // A native mouse/keyboard callback can recycle a slot on another dispatcher.
+        // Serialize contact replacement with our identity check and MOVE injection.
+        for (Method mutation : new Method[] {down, up, removeContact}) {
+            intercept(mutation, chain -> {
+                if (!ready) return chain.proceed();
+                synchronized (KeyboardHook.INPUT_LOCK) {
+                    return chain.proceed();
+                }
+            });
+        }
+        for (Method stop : new Method[] {enterEdit, stopTasks, unsetFilter, gameStop, cancelEdit}) {
+            intercept(stop, chain -> {
+                synchronized (KeyboardHook.INPUT_LOCK) {
+                    if (ready) stopAll();
+                    return chain.proceed();
+                }
+            });
+        }
+
+        // Remove the editor restriction only after runtime hooks are all in place.
+        intercept(addKey, chain -> {
+            if (!ready || (Integer) chain.getArg(1) != 2 || firstWheel() == null) {
+                return chain.proceed();
+            }
+            String pkg = (String) gamePkg.get(getGameState.invoke(null));
+            if (pkg == null) return Boolean.FALSE;
+            Object pair = chain.getArg(0);
+            float x = ((Number) pairFirst.invoke(pair)).intValue() / 2.0f;
+            float y = ((Number) pairSecond.invoke(pair)).intValue() / 2.0f;
+            Object mapping = mappingCtor.newInstance(2, pkg, x, y, null);
+            setKeyCode.invoke(mapping, nextWheelId());
+            addConfigView.invoke(null, mapping);
+            unselectOthers.invoke(null, mapping);
+            return Boolean.TRUE;
+        });
+        intercept(setWheelEnabled, chain -> {
+            if (!ready || !initFinish.getBoolean(null)) return chain.proceed();
+            return chain.proceed(new Object[] {true});
+        });
+    }
+
+    private void handleWheelKey(Object mapping, int code, int action) {
+        try {
+            List<Key> keys = keys(mapping);
+            DirectionalWheel wheel = wheels.get(mapping);
+            if (wheel == null) {
+                Point left = keys.stream().filter(k -> k.direction() == Direction.LEFT)
+                        .findFirst().get().point();
+                Point right = keys.stream().filter(k -> k.direction() == Direction.RIGHT)
+                        .findFirst().get().point();
+                wheel = new DirectionalWheel((Integer) keyCode.invoke(mapping), left.midpoint(right),
+                        currentFastOffset(), this, scheduler, KeyboardHook.INPUT_LOCK);
+                wheels.put(mapping, wheel);
+            }
+            for (Key key : keys) {
+                if (key.code() != code) continue;
+                if (action == KeyEvent.ACTION_DOWN) wheel.down(key);
+                else if (action == KeyEvent.ACTION_UP) wheel.up(key.direction());
+                break;
+            }
+        } catch (Exception error) {
+            failed(error);
+        }
+    }
+
+    private float currentFastOffset() throws ReflectiveOperationException {
+        if (!compact) return fastOffset;
+        String pkg = (String) gamePkg.get(getGameState.invoke(null));
+        return "com.tencent.tmgp.cod".equals(pkg) ? 750f : 650f;
+    }
+
+    private int nextWheelId() throws ReflectiveOperationException {
+        int id = -2000;
+        List<Integer> used = new ArrayList<>();
+        for (Object mapping : mappings()) used.add((Integer) keyCode.invoke(mapping));
+        while (used.contains(id)) id--;
+        return id;
+    }
+
+    private int findWheelDirectionKeyCodeByContent(String label) throws ReflectiveOperationException {
+        for (Object mapping : mappings()) {
+            if ((Integer) type.invoke(mapping) != 2) continue;
+            Object keys = combine.invoke(mapping);
+            if (keys == null) continue;
+            for (int i = 0; i < 4; i++) {
+                Object key = directions[i].invoke(keys);
+                if (key != null && label.equals(content.invoke(key))) {
+                    return (Integer) keyCode.invoke(key);
+                }
+            }
+        }
+        return -1;
+    }
+
+    private boolean isKeyboardAllowed() throws ReflectiveOperationException {
+        return compact ? keyboardAllowedField.getBoolean(null) : (Boolean) keyboardAllowed.invoke(ban);
     }
 
     static boolean canReload() {
@@ -339,7 +570,7 @@ final class WheelHook implements DirectionalWheel.Backend {
     }
 
     private List<?> mappings() throws ReflectiveOperationException {
-        return (List<?>) configurations.invoke(config);
+        return compact ? (List<?>) configListField.get(null) : (List<?>) configurations.invoke(config);
     }
 
     private Object firstWheel() throws ReflectiveOperationException {
@@ -376,22 +607,38 @@ final class WheelHook implements DirectionalWheel.Backend {
         return new Point(point.x, point.y);
     }
 
+    private int contactId(Object contact) throws ReflectiveOperationException {
+        return compact ? contactIdField.getInt(contact) : (Integer) contactId.invoke(contact);
+    }
+
+    private int contactCode(Object contact) throws ReflectiveOperationException {
+        return compact ? contactCodeField.getInt(contact) : (Integer) contactCode.invoke(contact);
+    }
+
+    private int contactTool(Object contact) throws ReflectiveOperationException {
+        return compact ? contactToolField.getInt(contact) : (Integer) contactTool.invoke(contact);
+    }
+
+    private Object contactPoint(Object contact) throws ReflectiveOperationException {
+        return compact ? contactPointField.get(contact) : contactPoint.invoke(contact);
+    }
+
     public Point convert(Point value) throws ReflectiveOperationException {
-        return position(convert.invoke(touch, nativePoint(value)));
+        return position(convert.invoke(compact ? null : touch, nativePoint(value)));
     }
 
     public Point jitter(Point value) throws ReflectiveOperationException {
-        return position(jitter.invoke(touch, nativePoint(value)));
+        return position(jitter.invoke(compact ? null : touch, nativePoint(value)));
     }
 
     public float jitterOffset(float value) throws ReflectiveOperationException {
-        return (Float) jitterOffset.invoke(touch, value);
+        return (Float) jitterOffset.invoke(compact ? null : touch, value);
     }
 
     public Object down(int pointer, Point value, int key) throws ReflectiveOperationException {
-        down.invoke(touch, pointer, nativePoint(value), -1, false, key);
+        down.invoke(compact ? null : touch, pointer, nativePoint(value), -1, false, key);
         for (Object contact : (List<?>) contacts.get(null)) {
-            if ((Integer) contactCode.invoke(contact) == pointer && (Integer) contactTool.invoke(contact) == -1) {
+            if (contactCode(contact) == pointer && contactTool(contact) == -1) {
                 return contact;
             }
         }
@@ -405,21 +652,25 @@ final class WheelHook implements DirectionalWheel.Backend {
     }
 
     public void move(Object contact, Point value) throws ReflectiveOperationException {
-        move.invoke(touch, nativePoint(value), contactId.invoke(contact), false);
+        move.invoke(compact ? null : touch, nativePoint(value), contactId(contact), false);
     }
 
     public void up(Object contact, boolean force) throws ReflectiveOperationException {
         if (!force) {
-            up.invoke(touch, contactCode.invoke(contact), contactPoint.invoke(contact), -1, false, null, null);
+            if (compact) {
+                up.invoke(null, touch, contactCode(contact), contactPoint(contact), -1, null, null, 56);
+            } else {
+                up.invoke(touch, contactCode(contact), contactPoint(contact), -1, false, null, null);
+            }
             return;
         }
         // The OEM wrapper drops UP outside game mode. Release only this exact owned contact.
-        PointF value = (PointF) contactPoint.invoke(contact);
+        PointF value = (PointF) contactPoint(contact);
         long now = SystemClock.uptimeMillis();
         MotionEvent event = MotionEvent.obtain(now, now, MotionEvent.ACTION_UP, value.x, value.y, 0);
         event.setSource(0x1002);
         try {
-            inject.invoke(inputService, event, (Integer) contactId.invoke(contact) + 11);
+            inject.invoke(inputService, event, contactId(contact) + 11);
         } finally {
             event.recycle();
         }
@@ -443,6 +694,27 @@ final class WheelHook implements DirectionalWheel.Backend {
         return field.get(null);
     }
 
+    private static Field staticVolatileField(Class<?> type, String name, Class<?> expected)
+            throws ReflectiveOperationException {
+        Field field = type.getDeclaredField(name);
+        if (field.getType() != expected || !Modifier.isStatic(field.getModifiers())
+                || !Modifier.isVolatile(field.getModifiers())) {
+            throw new NoSuchFieldException(type.getName() + "." + name + " type changed");
+        }
+        field.setAccessible(true);
+        return field;
+    }
+
+    private static Field instanceField(Class<?> type, String name, Class<?> expected)
+            throws ReflectiveOperationException {
+        Field field = type.getDeclaredField(name);
+        if (field.getType() != expected || Modifier.isStatic(field.getModifiers())) {
+            throw new NoSuchFieldException(type.getName() + "." + name + " type changed");
+        }
+        field.setAccessible(true);
+        return field;
+    }
+
     private static Method method(Class<?> type, String name, Class<?>... args)
             throws ReflectiveOperationException {
         Method method = type.getDeclaredMethod(name, args);
@@ -450,7 +722,22 @@ final class WheelHook implements DirectionalWheel.Backend {
         return method;
     }
 
+    private static Method staticMethod(Class<?> type, String name, Class<?>... args)
+            throws ReflectiveOperationException {
+        Method method = method(type, name, args);
+        if (!Modifier.isStatic(method.getModifiers())) {
+            throw new NoSuchMethodException(type.getName() + "." + name);
+        }
+        return method;
+    }
+
     private static final class Dispatch {
+        final KeyEvent event;
         boolean handled;
+        boolean repeated;
+
+        Dispatch(KeyEvent event) {
+            this.event = event;
+        }
     }
 }

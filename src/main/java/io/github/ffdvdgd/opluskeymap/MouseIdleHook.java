@@ -47,16 +47,21 @@ final class MouseIdleHook {
     private final ShortcutKeys shortcuts = new ShortcutKeys();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final SharedPreferences.OnSharedPreferenceChangeListener listener;
+    private final boolean compact;
     private final Field touchInstance;
     private final Field contacts;
     private final Field configInstance;
     private final Field banInstance;
     private final Method contactCode;
     private final Method contactTool;
+    private final Field contactCodeField;
+    private final Field contactToolField;
     private final Method mapping;
     private final Method mappingPackage;
     private final Method editing;
+    private final Field editingField;
     private final Method mouseAllowed;
+    private final Field mouseAllowedField;
     private final Method endMouse;
     private Set<String> games = Collections.emptySet();
     private int releaseKey = KeyEvent.KEYCODE_UNKNOWN;
@@ -89,14 +94,16 @@ final class MouseIdleHook {
         this.context = context;
         instance = this;
         preferences = xposed.getRemotePreferences(SettingsApp.GROUP);
-        Class<?> devices = KeyboardHook.keyboardManager(loader);
-        // The named KeyboardManager accompanies the renamed touch/game-state layout.
-        // Resolve the two known layouts by class presence, never by version number.
-        boolean namedKeyboard = devices.getName().equals(BASE + "KeyboardManager");
-        Class<?> touch = loader.loadClass(BASE + "TouchControlManagerNew");
-        Class<?> contact = loader.loadClass(BASE + "TouchControlManagerNew$" + (namedKeyboard ? "b" : "c"));
-        Class<?> config = loader.loadClass(BASE + "edit.manager.KeyMouseConfigManager");
-        Class<?> ban = loader.loadClass(BASE + (namedKeyboard ? "a" : "b"));
+        KeyboardHook.Layout layout = KeyboardHook.layout(loader);
+        compact = layout == KeyboardHook.Layout.COMPACT;
+        boolean namedKeyboard = layout == KeyboardHook.Layout.NAMED;
+        Class<?> devices = KeyboardHook.keyboardManager(loader, layout);
+        Class<?> touch = KeyboardHook.touchControl(loader, layout);
+        Class<?> point = loader.loadClass(BASE + "PointF");
+        Class<?> contact = compact ? loader.loadClass("kyf")
+                : loader.loadClass(BASE + "TouchControlManagerNew$" + (namedKeyboard ? "b" : "c"));
+        Class<?> config = loader.loadClass(BASE + (compact ? "edit.manager.a" : "edit.manager.KeyMouseConfigManager"));
+        Class<?> ban = compact ? loader.loadClass("pjh") : loader.loadClass(BASE + (namedKeyboard ? "a" : "b"));
         Class<?> feature = loader.loadClass(BASE + "KeyMouseMappingFeature");
         Class<?> timer = loader.loadClass(BASE + "TouchControlManagerNew$mouseMove$1");
         touchInstance = singleton(touch);
@@ -105,15 +112,42 @@ final class MouseIdleHook {
             throw new NoSuchFieldException("touch contacts type changed");
         }
         contacts.setAccessible(true);
-        contactCode = method(contact, "c", int.class);
-        contactTool = method(contact, "d", int.class);
-        configInstance = singleton(config);
-        banInstance = singleton(ban);
-        mapping = config.getDeclaredMethod("u", int.class);
-        mappingPackage = method(mapping.getReturnType(), "getPkg", String.class);
-        editing = method(config, "K", boolean.class);
-        mouseAllowed = method(ban, namedKeyboard ? "b" : "c", boolean.class);
-        endMouse = method(touch, namedKeyboard ? "J" : "L", void.class, int.class);
+        if (compact) {
+            contactCode = null;
+            contactTool = null;
+            contactCodeField = instanceField(contact, "b", int.class);
+            contactToolField = instanceField(contact, "d", int.class);
+            instanceField(contact, "a", int.class);
+            instanceField(contact, "c", point);
+            configInstance = null;
+            banInstance = null;
+            mapping = config.getDeclaredMethod("h", int.class);
+            if (!Modifier.isStatic(mapping.getModifiers())) {
+                throw new NoSuchMethodException(config.getName() + ".h");
+            }
+            mapping.setAccessible(true);
+            mappingPackage = method(mapping.getReturnType(), "getPkg", String.class);
+            editing = null;
+            editingField = staticField(config, "c", boolean.class);
+            mouseAllowed = null;
+            staticVolatileField(ban, "i", boolean.class);
+            mouseAllowedField = staticVolatileField(ban, "j", boolean.class);
+            endMouse = staticMethod(touch, "l", void.class);
+        } else {
+            contactCode = method(contact, "c", int.class);
+            contactTool = method(contact, "d", int.class);
+            contactCodeField = null;
+            contactToolField = null;
+            configInstance = singleton(config);
+            banInstance = singleton(ban);
+            mapping = config.getDeclaredMethod("u", int.class);
+            mappingPackage = method(mapping.getReturnType(), "getPkg", String.class);
+            editing = method(config, "K", boolean.class);
+            editingField = null;
+            mouseAllowed = method(ban, namedKeyboard ? "b" : "c", boolean.class);
+            mouseAllowedField = null;
+            endMouse = method(touch, namedKeyboard ? "J" : "L", void.class, int.class);
+        }
         Method resume = method(timer, "invokeSuspend", Object.class, Object.class);
         Field label = timer.getDeclaredField("label");
         if (label.getType() != int.class) throw new NoSuchFieldException("timer label is not int");
@@ -124,11 +158,15 @@ final class MouseIdleHook {
         Method stop = method(feature, "gameStop", void.class, String.class, boolean.class);
         Method switchMapping = method(feature, "keyMouseMappingSwitchOpen", void.class,
                 boolean.class, boolean.class, boolean.class);
-        Method edit = method(config, "O", void.class, boolean.class);
+        Method edit = compact
+                ? method(loader.loadClass(BASE + "KeyMouseFloatView"), "c", void.class)
+                : method(config, "O", void.class, boolean.class);
         Method enabled = method(feature, "getKeyMouseMappingSwitch", boolean.class);
         Method inGame = method(feature.getSuperclass(), "getMInGameMode", boolean.class);
-        Field deviceInstance = singleton(devices);
-        Method attached = method(devices, "g", boolean.class);
+        Field deviceInstance = compact ? null : singleton(devices);
+        Method attached = compact
+                ? staticMethod(devices, "a", boolean.class)
+                : method(devices, "g", boolean.class);
 
         // Capture the target-loader Unit and exact gesture when the timer starts.
         // Skip only its successful delayed completion; cancellation still runs normally.
@@ -143,9 +181,7 @@ final class MouseIdleHook {
                     if (installed && phase == 1 && state != null && state.unit == chain.getArg(0)
                             && state.contact != null && state.contact == currentContact()
                             && state.pkg != null && state.pkg.equals(current) && games.contains(state.pkg)
-                            && filterActive && mouseEnabled
-                            && !(Boolean) editing.invoke(configInstance.get(null))
-                            && (Boolean) mouseAllowed.invoke(banInstance.get(null))) {
+                            && filterActive && mouseEnabled && !isEditing() && isMouseAllowed()) {
                         // Skip both UP and the flag that would force a new DOWN next time.
                         held = state;
                         return state.unit;
@@ -159,9 +195,12 @@ final class MouseIdleHook {
         intercept(setFilter, chain -> {
             synchronized (lock) {
                 Object result = chain.proceed();
+                boolean keyboardAttached = compact
+                        ? (Boolean) attached.invoke(null)
+                        : (Boolean) attached.invoke(deviceInstance.get(null));
                 filterActive = (Boolean) enabled.invoke(chain.getThisObject())
                         && (Boolean) inGame.invoke(chain.getThisObject())
-                        && (Boolean) attached.invoke(deviceInstance.get(null));
+                        && keyboardAttached;
                 return result;
             }
         });
@@ -200,7 +239,7 @@ final class MouseIdleHook {
         });
         intercept(edit, chain -> {
             synchronized (lock) {
-                if ((Boolean) chain.getArg(0)) releaseHeldMouse();
+                if (compact || (Boolean) chain.getArg(0)) releaseHeldMouse();
                 return chain.proceed();
             }
         });
@@ -252,31 +291,37 @@ final class MouseIdleHook {
             xposed.log(Log.ERROR, TAG, "mouse speed restore unavailable; existing hooks unchanged", error);
         }
         try {
-            installTouchReset(context, loader, touch, contact, namedKeyboard);
+            installTouchReset(context, loader, touch, contact, point, layout);
         } catch (Throwable error) {
             xposed.log(Log.ERROR, TAG, "touch reset unavailable; existing hooks unchanged", error);
         }
         // Intercept before the native handler can forward BACK/FORWARD to the game.
         // Match its game/screen guards; never reserve keys in unrelated applications.
         try {
-            Class<?> gameState = loader.loadClass(namedKeyboard ? "xc0.a" : "wg0.a");
-            Method getGameState = method(gameState, namedKeyboard ? "m" : "j", gameState);
-            Method playing = method(gameState, namedKeyboard ? "s" : "n", boolean.class);
+            Class<?> gameState = loader.loadClass(compact ? "q63" : (namedKeyboard ? "xc0.a" : "wg0.a"));
+            Method getGameState = compact
+                    ? staticMethod(gameState, "a", gameState)
+                    : method(gameState, namedKeyboard ? "m" : "j", gameState);
+            Method playingMethod = compact ? null : method(gameState, namedKeyboard ? "s" : "n", boolean.class);
+            Field playingField = compact ? instanceVolatileField(gameState, "i", boolean.class) : null;
             PowerManager power = context.getSystemService(PowerManager.class);
             KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
             if (power == null || keyguard == null) throw new IllegalStateException("screen services unavailable");
             BooleanSupplier active = () -> {
                 try {
-                    return filterActive && (Boolean) playing.invoke(getGameState.invoke(null))
+                    Object state = getGameState.invoke(null);
+                    boolean playing = compact ? playingField.getBoolean(state)
+                            : (Boolean) playingMethod.invoke(state);
+                    return filterActive && playing
                             && power.isInteractive() && !keyguard.isKeyguardLocked();
                 } catch (ReflectiveOperationException error) {
                     xposed.log(Log.ERROR, TAG, "cannot determine shortcut game scope", error);
                     return false;
                 }
             };
-            Class<?> inputListener = loader.loadClass(BASE + "TouchControlManagerNew$d");
+            Class<?> inputListener = KeyboardHook.inputListener(loader, touch, layout);
             Method input = method(inputListener, "onInputEvent", void.class, InputEvent.class, int.class);
-            intercept(input, chain -> {
+            intercept(input, XposedInterface.PRIORITY_DEFAULT + 20, chain -> {
                 synchronized (lock) {
                     ShortcutKeys.Action action = shortcuts.handle((InputEvent) chain.getArg(0),
                             releaseKey, resetKey, active);
@@ -287,10 +332,9 @@ final class MouseIdleHook {
                             forceReset.run();
                         } else if (action == ShortcutKeys.Action.RELEASE && mouseEnabled
                                 && games.contains(currentGame())
-                                && !(Boolean) editing.invoke(configInstance.get(null))
-                                && (Boolean) mouseAllowed.invoke(banInstance.get(null))
+                                && !isEditing() && isMouseAllowed()
                                 && currentContact() != null) {
-                            endMouse.invoke(touchInstance.get(null), 2);
+                            invokeEndMouse();
                             held = null;
                             xposed.log(Log.INFO, TAG, "manual mouse release");
                         }
@@ -308,35 +352,32 @@ final class MouseIdleHook {
     }
 
     private void installTouchReset(Context context, ClassLoader loader, Class<?> touch, Class<?> contact,
-            boolean namedKeyboard)
+            Class<?> point, KeyboardHook.Layout layout)
             throws ReflectiveOperationException {
-        Class<?> point = loader.loadClass(BASE + "PointF");
+        boolean namedKeyboard = layout == KeyboardHook.Layout.NAMED;
         Class<?> jobType = loader.loadClass("kotlinx.coroutines.Job");
         Method cancel = method(jobType, "cancel", void.class, CancellationException.class);
         Method completed = method(jobType, "isCompleted", boolean.class);
-        Method stopTasks = method(touch, namedKeyboard ? "q" : "s", void.class);
-        Method resetMouse = method(touch, namedKeyboard ? "p" : "r", void.class);
-        Method contactId = method(contact, "a", int.class);
-        Method position = method(contact, "b", point);
-        Class<?> shoulder = loader.loadClass("com.oplus.games.shoulderkey.ShoulderKeyLibUtil");
-        Object inputManager = method(shoulder, "c", Object.class).invoke(singleton(shoulder).get(null));
+        Method stopTasks = compact
+                ? staticMethod(touch, "e", void.class)
+                : method(touch, namedKeyboard ? "q" : "s", void.class);
+        Method resetMouse = compact ? null : method(touch, namedKeyboard ? "p" : "r", void.class);
+        Field mouseStartMove = compact ? staticVolatileField(touch, "k", boolean.class) : null;
+        Field mouseMoveDowning = compact ? staticVolatileField(touch, "l", boolean.class) : null;
+        Method contactIdMethod = compact ? null : method(contact, "a", int.class);
+        Method positionMethod = compact ? null : method(contact, "b", point);
+        Field contactIdField = compact ? instanceField(contact, "a", int.class) : null;
+        Field positionField = compact ? instanceField(contact, "c", point) : null;
         Class<?> inputServiceType = loader.loadClass("android.hardware.input.IOplusInputManager");
-        Field inputServiceField = inputManager.getClass().getDeclaredField("mIOplusInputManager");
-        inputServiceField.setAccessible(true);
-        Object inputService = inputServiceField.get(inputManager);
-        if (inputService == null) throw new IllegalStateException("OPlus input service unavailable");
+        Object inputService = KeyboardHook.oplusInputService(loader, layout);
         Method inject = method(inputServiceType, "injectShoulderTouchEvent", void.class,
                 MotionEvent.class, int.class);
-        String[] names = {"n", "o", "p", "q", "e", "f"};
-        Field[] state = new Field[names.length];
-        for (int i = 0; i < names.length; i++) {
-            Field field = touch.getDeclaredField(names[i]);
-            if (!Modifier.isStatic(field.getModifiers()) || field.getType() != (i < 4 ? jobType : point)) {
-                throw new NoSuchFieldException("touch reset state changed: " + names[i]);
-            }
-            field.setAccessible(true);
-            state[i] = field;
-        }
+        String[] jobNames = compact ? new String[] {"m", "n", "o"} : new String[] {"n", "o", "p", "q"};
+        String[] pointNames = compact ? new String[] {"e", "f", "i"} : new String[] {"e", "f"};
+        Field[] jobFields = new Field[jobNames.length];
+        for (int i = 0; i < jobNames.length; i++) jobFields[i] = staticField(touch, jobNames[i], jobType);
+        Field[] pointFields = new Field[pointNames.length];
+        for (int i = 0; i < pointNames.length; i++) pointFields[i] = staticField(touch, pointNames[i], point);
         class ResetReceiver extends BroadcastReceiver {
             @Override
             public void onReceive(Context context, Intent intent) {
@@ -356,18 +397,23 @@ final class MouseIdleHook {
                             // The module UI may be outside game mode, where the OEM
                             // wrapper drops UP. Release this known mouse contact directly.
                             if (mouse != null) {
-                                PointF location = (PointF) position.invoke(mouse);
+                                PointF location = compact
+                                        ? (PointF) positionField.get(mouse)
+                                        : (PointF) positionMethod.invoke(mouse);
+                                int id = compact
+                                        ? contactIdField.getInt(mouse)
+                                        : (Integer) contactIdMethod.invoke(mouse);
                                 long now = SystemClock.uptimeMillis();
                                 MotionEvent up = MotionEvent.obtain(now, now, MotionEvent.ACTION_UP,
                                         location.x, location.y, 0);
                                 up.setSource(0x1002);
                                 try {
-                                    inject.invoke(inputService, up, (Integer) contactId.invoke(mouse) + 11);
+                                    inject.invoke(inputService, up, id + 11);
                                 } finally {
                                     up.recycle();
                                 }
                             }
-                            endMouse.invoke(touchInstance.get(null), 2);
+                            invokeEndMouse();
                             held = null;
                             xposed.log(Log.INFO, TAG, "manual mouse release from module UI");
                         }
@@ -402,8 +448,8 @@ final class MouseIdleHook {
                 try {
                     synchronized (lock) {
                         WheelHook.beginReset();
-                        for (int i = 0; i < 4; i++) {
-                            Object job = state[i].get(null);
+                        for (Field field : jobFields) {
+                            Object job = field.get(null);
                             if (job != null && !jobs.contains(job)) {
                                 jobs.add(job);
                                 cancel.invoke(job, (Object) null);
@@ -420,7 +466,7 @@ final class MouseIdleHook {
                                 return;
                             }
                         }
-                        Object manager = touchInstance.get(null);
+                        Object manager = compact ? null : touchInstance.get(null);
                         stopTasks.invoke(manager);
                         held = null;
                         timers.clear();
@@ -434,9 +480,14 @@ final class MouseIdleHook {
                         up.setSource(0x1002);
                         try {
                             for (Object item : active) {
-                                PointF location = (PointF) position.invoke(item);
+                                PointF location = compact
+                                        ? (PointF) positionField.get(item)
+                                        : (PointF) positionMethod.invoke(item);
+                                int id = compact
+                                        ? contactIdField.getInt(item)
+                                        : (Integer) contactIdMethod.invoke(item);
                                 up.setLocation(location.x, location.y);
-                                inject.invoke(inputService, up, (Integer) contactId.invoke(item) + 11);
+                                inject.invoke(inputService, up, id + 11);
                             }
                             up.setLocation(0, 0);
                             for (int id = 11; id < 30; id++) inject.invoke(inputService, up, id);
@@ -444,8 +495,14 @@ final class MouseIdleHook {
                             up.recycle();
                         }
                         active.clear();
-                        resetMouse.invoke(manager);
-                        for (Field field : state) field.set(null, null);
+                        if (compact) {
+                            mouseStartMove.setBoolean(null, true);
+                            mouseMoveDowning.setBoolean(null, false);
+                        } else {
+                            resetMouse.invoke(manager);
+                        }
+                        for (Field field : jobFields) field.set(null, null);
+                        for (Field field : pointFields) field.set(null, null);
                         WheelHook.finishReset();
                         xposed.log(Log.INFO, TAG, "force touch reset completed; released " + released
                                 + " mapping contacts; native mapping UP sweep sent");
@@ -506,13 +563,30 @@ final class MouseIdleHook {
     }
 
     private String currentGame() throws ReflectiveOperationException {
-        Object value = mapping.invoke(configInstance.get(null), -1002);
+        Object value = compact
+                ? mapping.invoke(null, -1002)
+                : mapping.invoke(configInstance.get(null), -1002);
         return value == null ? null : (String) mappingPackage.invoke(value);
+    }
+
+    private boolean isEditing() throws ReflectiveOperationException {
+        return compact ? editingField.getBoolean(null) : (Boolean) editing.invoke(configInstance.get(null));
+    }
+
+    private boolean isMouseAllowed() throws ReflectiveOperationException {
+        return compact ? mouseAllowedField.getBoolean(null) : (Boolean) mouseAllowed.invoke(banInstance.get(null));
+    }
+
+    private void invokeEndMouse() throws ReflectiveOperationException {
+        if (compact) endMouse.invoke(null);
+        else endMouse.invoke(touchInstance.get(null), 2);
     }
 
     private Object currentContact() throws ReflectiveOperationException {
         for (Object contact : (List<?>) contacts.get(null)) {
-            if ((Integer) contactCode.invoke(contact) == 2 && (Integer) contactTool.invoke(contact) == 3) {
+            int code = compact ? contactCodeField.getInt(contact) : (Integer) contactCode.invoke(contact);
+            int tool = compact ? contactToolField.getInt(contact) : (Integer) contactTool.invoke(contact);
+            if (code == 2 && tool == 3) {
                 return contact;
             }
         }
@@ -525,14 +599,19 @@ final class MouseIdleHook {
         // tool type 3 at its last position, and makes the next movement create a DOWN.
         // Do not release a replacement gesture after a normal boundary reset.
         if (held.contact == currentContact()) {
-            endMouse.invoke(touchInstance.get(null), 2);
+            invokeEndMouse();
             xposed.log(Log.INFO, TAG, "released held mouse for " + held.pkg);
         }
         held = null;
     }
 
     private void intercept(Method method, XposedInterface.Hooker hooker) {
-        xposed.hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+        intercept(method, XposedInterface.PRIORITY_DEFAULT, hooker);
+    }
+
+    private void intercept(Method method, int priority, XposedInterface.Hooker hooker) {
+        xposed.hook(method).setPriority(priority)
+                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
             synchronized (lock) {
                 if (!disposed) return hooker.intercept(chain);
             }
@@ -541,11 +620,44 @@ final class MouseIdleHook {
     }
 
     private static Field singleton(Class<?> type) throws ReflectiveOperationException {
-        Field field = type.getDeclaredField("a");
-        if (field.getType() != type || !Modifier.isStatic(field.getModifiers())) {
-            throw new NoSuchFieldException(type.getName() + ".a type changed");
+        return staticField(type, "a", type);
+    }
+
+    private static Field staticField(Class<?> type, String name, Class<?> expected)
+            throws ReflectiveOperationException {
+        Field field = type.getDeclaredField(name);
+        if (field.getType() != expected || !Modifier.isStatic(field.getModifiers())) {
+            throw new NoSuchFieldException(type.getName() + "." + name + " type changed");
         }
         field.setAccessible(true);
+        return field;
+    }
+
+    private static Field staticVolatileField(Class<?> type, String name, Class<?> expected)
+            throws ReflectiveOperationException {
+        Field field = staticField(type, name, expected);
+        if (!Modifier.isVolatile(field.getModifiers())) {
+            throw new NoSuchFieldException(type.getName() + "." + name + " is not volatile");
+        }
+        return field;
+    }
+
+    private static Field instanceField(Class<?> type, String name, Class<?> expected)
+            throws ReflectiveOperationException {
+        Field field = type.getDeclaredField(name);
+        if (field.getType() != expected || Modifier.isStatic(field.getModifiers())) {
+            throw new NoSuchFieldException(type.getName() + "." + name + " type changed");
+        }
+        field.setAccessible(true);
+        return field;
+    }
+
+    private static Field instanceVolatileField(Class<?> type, String name, Class<?> expected)
+            throws ReflectiveOperationException {
+        Field field = instanceField(type, name, expected);
+        if (!Modifier.isVolatile(field.getModifiers())) {
+            throw new NoSuchFieldException(type.getName() + "." + name + " is not volatile");
+        }
         return field;
     }
 
@@ -554,6 +666,13 @@ final class MouseIdleHook {
         Method method = type.getDeclaredMethod(name, args);
         if (method.getReturnType() != result) throw new NoSuchMethodException(type.getName() + "." + name);
         method.setAccessible(true);
+        return method;
+    }
+
+    private static Method staticMethod(Class<?> type, String name, Class<?> result, Class<?>... args)
+            throws ReflectiveOperationException {
+        Method method = method(type, name, result, args);
+        if (!Modifier.isStatic(method.getModifiers())) throw new NoSuchMethodException(type.getName() + "." + name);
         return method;
     }
 
