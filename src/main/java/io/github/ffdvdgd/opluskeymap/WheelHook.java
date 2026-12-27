@@ -75,6 +75,7 @@ final class WheelHook implements DirectionalWheel.Backend {
     private final DirectionalWheel.Scheduler scheduler;
     private final HandlerThread worker;
     private final Handler handler;
+    private SliderHook sliders;
     private volatile boolean ready;
     private boolean resetting;
 
@@ -223,6 +224,12 @@ final class WheelHook implements DirectionalWheel.Backend {
         } else {
             installLegacyHooks(loader, touchType, configType, listener, named);
         }
+        try {
+            sliders = new SliderHook(xposed, loader, layout, this, handler);
+            xposed.log(Log.INFO, TAG, "two-key sliders installed");
+        } catch (Exception error) {
+            xposed.log(Log.ERROR, TAG, "slider editor unavailable; keeping native mappings", error);
+        }
     }
 
     private void installLegacyHooks(ClassLoader loader, Class<?> touchType, Class<?> configType,
@@ -241,18 +248,28 @@ final class WheelHook implements DirectionalWheel.Backend {
             }
             return false;
         });
+        Method editing = method(configType, "K");
+        Method label = method(conversion.getClass(), "f", int.class);
         // Leave screen/game/edit/ban guards in the original key handler.
         intercept(method(touchType, named ? "E" : "G", listener, KeyEvent.class, int.class), chain -> {
             if (!ready) return chain.proceed();
             synchronized (KeyboardHook.INPUT_LOCK) {
                 if (!ready) return chain.proceed();
+                if (sliders != null && sliders.binding() && (Boolean) editing.invoke(config)) {
+                    KeyEvent event = (KeyEvent) chain.getArg(1);
+                    if (event.getAction() == KeyEvent.ACTION_UP) {
+                        int code = event.getKeyCode();
+                        String text = (String) label.invoke(conversion, code);
+                        if (text != null && !text.isEmpty() && sliders.bind(code, text)) return null;
+                    }
+                }
                 Dispatch previous = dispatch.get();
                 dispatch.set(new Dispatch(null));
                 try {
                     return chain.proceed();
                 } finally {
                     dispatch.set(previous);
-                    if (!isKeyboardAllowed()) stopAll();
+                    checkKeyboard();
                 }
             }
         });
@@ -261,6 +278,10 @@ final class WheelHook implements DirectionalWheel.Backend {
             if (!ready || current == null) return chain.proceed();
             KeyEvent event = (KeyEvent) chain.getArg(0);
             int code = event.getKeyCode();
+            if (sliders != null && sliders.key(event, resetting)) {
+                current.handled = true;
+                return null;
+            }
             Object mapping = lookup.invoke(config, code);
             if (mapping == null && (Boolean) convertible.invoke(conversion, code)) {
                 Integer other = (Integer) alternative.invoke(conversion, code);
@@ -379,6 +400,7 @@ final class WheelHook implements DirectionalWheel.Backend {
             if (ready) {
                 int code = (Integer) chain.getArg(0);
                 String label = (String) chain.getArg(1);
+                if (sliders != null && sliders.bind(code, label)) return null;
                 if (label != null) {
                     int duplicate = findWheelDirectionKeyCodeByContent(label);
                     if (duplicate > 0 && duplicate != code && (Boolean) keyUsed.invoke(null, duplicate)) {
@@ -400,7 +422,7 @@ final class WheelHook implements DirectionalWheel.Backend {
                     return chain.proceed();
                 } finally {
                     dispatch.set(previous);
-                    if (!isKeyboardAllowed()) stopAll();
+                    checkKeyboard();
                 }
             }
         });
@@ -411,6 +433,10 @@ final class WheelHook implements DirectionalWheel.Backend {
             if (current.handled || current.repeated) return null;
             int code = (Integer) chain.getArg(0);
             if (code < 0) return chain.proceed();
+            if (sliders != null && sliders.key(current.event, resetting)) {
+                current.handled = true;
+                return null;
+            }
             Object mapping = lookup.invoke(null, code);
             if (mapping == null || (Integer) type.invoke(mapping) != 2 || mapping == firstWheel()) {
                 return chain.proceed();
@@ -523,13 +549,20 @@ final class WheelHook implements DirectionalWheel.Backend {
         return -1;
     }
 
-    private boolean isKeyboardAllowed() throws ReflectiveOperationException {
+    boolean isKeyboardAllowed() throws ReflectiveOperationException {
         return compact ? keyboardAllowedField.getBoolean(null) : (Boolean) keyboardAllowed.invoke(ban);
+    }
+
+    private void checkKeyboard() throws ReflectiveOperationException {
+        boolean allowed = isKeyboardAllowed();
+        if (!allowed) stopAll();
+        if (sliders != null) sliders.keyboard(allowed);
     }
 
     static boolean canReload() {
         if (instance == null) return true;
         if (instance.resetting) return false;
+        if (instance.sliders != null && !instance.sliders.canReload()) return false;
         return instance.wheels.values().stream().allMatch(DirectionalWheel::isIdle);
     }
 
@@ -539,6 +572,7 @@ final class WheelHook implements DirectionalWheel.Backend {
         WheelHook old = instance;
         old.ready = false;
         old.stopAll();
+        if (old.sliders != null) old.sliders.uninstall();
         if (old.handler != null) old.handler.removeCallbacksAndMessages(null);
         old.worker.quit();
         instance = null;
@@ -557,6 +591,13 @@ final class WheelHook implements DirectionalWheel.Backend {
 
     private void stopAll() throws ReflectiveOperationException {
         ReflectiveOperationException failure = null;
+        if (sliders != null) {
+            try {
+                sliders.stop();
+            } catch (ReflectiveOperationException error) {
+                failure = error;
+            }
+        }
         for (DirectionalWheel wheel : wheels.values()) {
             try {
                 wheel.stop();
@@ -653,6 +694,10 @@ final class WheelHook implements DirectionalWheel.Backend {
 
     public void move(Object contact, Point value) throws ReflectiveOperationException {
         move.invoke(compact ? null : touch, nativePoint(value), contactId(contact), false);
+        // Native UP reads the stored DOWN point. Sliders must release at the last MOVE.
+        if (contactCode(contact) <= SliderHook.FIRST_POINTER) {
+            ((PointF) contactPoint(contact)).set(value.x(), value.y());
+        }
     }
 
     public void up(Object contact, boolean force) throws ReflectiveOperationException {
@@ -678,7 +723,7 @@ final class WheelHook implements DirectionalWheel.Backend {
     }
 
     public void failed(Exception error) {
-        xposed.log(Log.ERROR, TAG, "additional wheel input failed", error);
+        xposed.log(Log.ERROR, TAG, "mapped touch input failed", error);
     }
 
     private void intercept(Method method, XposedInterface.Hooker hooker) {
