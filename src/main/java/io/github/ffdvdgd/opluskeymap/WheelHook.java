@@ -97,14 +97,14 @@ final class WheelHook implements DirectionalWheel.Backend {
     private WheelHook(XposedInterface xposed, ClassLoader loader) throws ReflectiveOperationException {
         this.xposed = xposed;
         KeyboardHook.Layout layout = KeyboardHook.layout(loader);
-        compact = layout == KeyboardHook.Layout.COMPACT;
+        compact = layout.compact();
         boolean named = layout == KeyboardHook.Layout.NAMED;
         Class<?> touchType = KeyboardHook.touchControl(loader, layout);
         Class<?> configType = loader.loadClass(BASE + (compact ? "edit.manager.a" : "edit.manager.KeyMouseConfigManager"));
-        Class<?> banType = compact ? loader.loadClass("pjh") : loader.loadClass(BASE + (named ? "a" : "b"));
+        Class<?> banType = compact ? loader.loadClass(layout.switches()) : loader.loadClass(BASE + (named ? "a" : "b"));
         Class<?> conversionType = compact ? null
                 : loader.loadClass(named ? BASE + "util.KeyCodeConversion" : "wf0.a");
-        Class<?> contactType = compact ? loader.loadClass("kyf")
+        Class<?> contactType = compact ? loader.loadClass(layout.contact())
                 : loader.loadClass(BASE + "TouchControlManagerNew$" + (named ? "b" : "c"));
         Class<?> pointType = loader.loadClass(BASE + "PointF");
         Class<?> listener = loader.loadClass("android.hardware.input.OplusInputManager$InputFilterListener");
@@ -147,7 +147,7 @@ final class WheelHook implements DirectionalWheel.Backend {
             alternative = null;
             convertible = null;
             keyboardAllowed = null;
-            keyboardAllowedField = staticVolatileField(banType, "i", boolean.class);
+            keyboardAllowedField = staticVolatileField(banType, layout.keyboardFlag(), boolean.class);
             contactId = null;
             contactPoint = null;
             contactCode = null;
@@ -163,7 +163,7 @@ final class WheelHook implements DirectionalWheel.Backend {
             move = staticMethod(touchType, "p", pointType, int.class, boolean.class);
             up = staticMethod(touchType, "q", touchType, int.class, pointType, int.class,
                     InputEvent.class, Integer.class, int.class);
-            Class<?> gameState = loader.loadClass("q63");
+            Class<?> gameState = loader.loadClass(layout.gameState());
             getGameState = staticMethod(gameState, "a");
             if (getGameState.getReturnType() != gameState) {
                 throw new NoSuchMethodException("compact game state getter changed");

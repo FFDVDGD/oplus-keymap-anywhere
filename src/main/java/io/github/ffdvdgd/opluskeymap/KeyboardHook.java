@@ -20,7 +20,15 @@ import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 
 public final class KeyboardHook extends XposedModule {
-    enum Layout { LEGACY, NAMED, COMPACT }
+    enum Layout {
+        LEGACY, NAMED, COMPACT, COMPACT_112;
+
+        boolean compact() { return this == COMPACT || this == COMPACT_112; }
+        String gameState() { return this == COMPACT_112 ? "kb3" : "q63"; }
+        String contact() { return this == COMPACT_112 ? "p6g" : "kyf"; }
+        String switches() { return this == COMPACT_112 ? "wn4" : "pjh"; }
+        String keyboardFlag() { return this == COMPACT_112 ? "q" : "i"; }
+    }
 
     private static final String TARGET = "com.oplus.games";
     static final String BASE = "com.oplus.games.feature.keymousemapping.";
@@ -99,10 +107,10 @@ public final class KeyboardHook extends XposedModule {
             layout = layout(loader);
             Class<?> manager = keyboardManager(loader, layout);
             Method official = manager.getDeclaredMethod(
-                    layout == Layout.COMPACT ? "c" : "i", InputDevice.class);
+                    layout.compact() ? "c" : "i", InputDevice.class);
             Method external = InputDevice.class.getDeclaredMethod("isExternal");
             if (official.getReturnType() != boolean.class
-                    || Modifier.isStatic(official.getModifiers()) != (layout == Layout.COMPACT)) {
+                    || Modifier.isStatic(official.getModifiers()) != layout.compact()) {
                 log(Log.WARN, "GameHubKeyboard", "keyboard check signature changed in version "
                         + version + "; no changes applied");
                 return;
@@ -135,6 +143,11 @@ public final class KeyboardHook extends XposedModule {
             loader.loadClass(BASE + "TouchControlManagerNew");
         } catch (ClassNotFoundException ignored) {
             loader.loadClass(BASE + "c");
+            // In the newer compact layout zl9 is an unrelated interface, not the keyboard manager.
+            if (loader.loadClass("zl9").isInterface()) {
+                loader.loadClass("yq9");
+                return Layout.COMPACT_112;
+            }
             return Layout.COMPACT;
         }
         try {
@@ -148,7 +161,7 @@ public final class KeyboardHook extends XposedModule {
     static Class<?> keyboardManager(ClassLoader loader, Layout layout) throws ReflectiveOperationException {
         if (layout == Layout.NAMED) return loader.loadClass(BASE + "KeyboardManager");
         if (layout == Layout.LEGACY) return loader.loadClass(BASE + "c");
-        Class<?> manager = loader.loadClass("zl9");
+        Class<?> manager = loader.loadClass(layout == Layout.COMPACT_112 ? "yq9" : "zl9");
         // Verify structure without triggering <clinit>, which accesses the application context.
         Field input = manager.getDeclaredField("c");
         Method attached = manager.getDeclaredMethod("a");
@@ -162,12 +175,12 @@ public final class KeyboardHook extends XposedModule {
     }
 
     static Class<?> touchControl(ClassLoader loader, Layout layout) throws ClassNotFoundException {
-        return loader.loadClass(BASE + (layout == Layout.COMPACT ? "c" : "TouchControlManagerNew"));
+        return loader.loadClass(BASE + (layout.compact() ? "c" : "TouchControlManagerNew"));
     }
 
     static Class<?> inputListener(ClassLoader loader, Class<?> touch, Layout layout)
             throws ReflectiveOperationException {
-        if (layout != Layout.COMPACT) return loader.loadClass(BASE + "TouchControlManagerNew$d");
+        if (!layout.compact()) return loader.loadClass(BASE + "TouchControlManagerNew$d");
         Class<?> listenerType = loader.loadClass("android.hardware.input.OplusInputManager$InputFilterListener");
         Field field = touch.getDeclaredField("j");
         if (!Modifier.isStatic(field.getModifiers()) || !listenerType.isAssignableFrom(field.getType())) {
@@ -183,7 +196,7 @@ public final class KeyboardHook extends XposedModule {
 
     static Object oplusInputService(ClassLoader loader, Layout layout) throws ReflectiveOperationException {
         Object inputManager;
-        if (layout == Layout.COMPACT) {
+        if (layout.compact()) {
             inputManager = loader.loadClass("android.hardware.input.OplusInputManager")
                     .getConstructor().newInstance();
         } else {
@@ -210,8 +223,8 @@ public final class KeyboardHook extends XposedModule {
     private void installFunctionKeys(Context context, ClassLoader loader, Layout layout) {
         try {
             if (layout == null) layout = layout(loader);
-            if (layout == Layout.COMPACT) {
-                installCompactFunctionKeys(context, loader);
+            if (layout.compact()) {
+                installCompactFunctionKeys(context, loader, layout);
                 return;
             }
             boolean named = layout == Layout.NAMED;
@@ -260,11 +273,11 @@ public final class KeyboardHook extends XposedModule {
         }
     }
 
-    private void installCompactFunctionKeys(Context context, ClassLoader loader)
+    private void installCompactFunctionKeys(Context context, ClassLoader loader, Layout layout)
             throws ReflectiveOperationException {
-        Class<?> touch = touchControl(loader, Layout.COMPACT);
+        Class<?> touch = touchControl(loader, layout);
         Class<?> listener = loader.loadClass("android.hardware.input.OplusInputManager$InputFilterListener");
-        Class<?> inputListener = inputListener(loader, touch, Layout.COMPACT);
+        Class<?> inputListener = inputListener(loader, touch, layout);
         Method onInputEvent = inputListener.getDeclaredMethod("onInputEvent", InputEvent.class, int.class);
         Method forward = touch.getDeclaredMethod("c", listener, InputEvent.class, int.class);
         Field keyListeners = touch.getDeclaredField("d");
@@ -278,7 +291,7 @@ public final class KeyboardHook extends XposedModule {
         Method center = combineType.getDeclaredMethod("getCenter");
         Method keyContent = center.getReturnType().getDeclaredMethod("getContent");
         Method combineContains = config.getDeclaredMethod("a", int.class, combineType);
-        Class<?> gameState = loader.loadClass("q63");
+        Class<?> gameState = loader.loadClass(layout.gameState());
         Method getGameState = gameState.getDeclaredMethod("a");
         Field playing = gameState.getDeclaredField("i");
         PowerManager power = context.getSystemService(PowerManager.class);

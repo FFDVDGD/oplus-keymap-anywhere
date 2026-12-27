@@ -94,15 +94,15 @@ final class MouseIdleHook {
         instance = this;
         preferences = xposed.getRemotePreferences(SettingsApp.GROUP);
         KeyboardHook.Layout layout = KeyboardHook.layout(loader);
-        compact = layout == KeyboardHook.Layout.COMPACT;
+        compact = layout.compact();
         boolean namedKeyboard = layout == KeyboardHook.Layout.NAMED;
         Class<?> devices = KeyboardHook.keyboardManager(loader, layout);
         Class<?> touch = KeyboardHook.touchControl(loader, layout);
         Class<?> point = loader.loadClass(BASE + "PointF");
-        Class<?> contact = compact ? loader.loadClass("kyf")
+        Class<?> contact = compact ? loader.loadClass(layout.contact())
                 : loader.loadClass(BASE + "TouchControlManagerNew$" + (namedKeyboard ? "b" : "c"));
         Class<?> config = loader.loadClass(BASE + (compact ? "edit.manager.a" : "edit.manager.KeyMouseConfigManager"));
-        Class<?> ban = compact ? loader.loadClass("pjh") : loader.loadClass(BASE + (namedKeyboard ? "a" : "b"));
+        Class<?> ban = compact ? loader.loadClass(layout.switches()) : loader.loadClass(BASE + (namedKeyboard ? "a" : "b"));
         Class<?> feature = loader.loadClass(BASE + "KeyMouseMappingFeature");
         Class<?> timer = loader.loadClass(BASE + "TouchControlManagerNew$mouseMove$1");
         touchInstance = singleton(touch);
@@ -129,8 +129,8 @@ final class MouseIdleHook {
             editing = null;
             editingField = staticField(config, "c", boolean.class);
             mouseAllowed = null;
-            staticVolatileField(ban, "i", boolean.class);
-            mouseAllowedField = staticVolatileField(ban, "j", boolean.class);
+            staticVolatileField(ban, layout.keyboardFlag(), boolean.class);
+            mouseAllowedField = staticVolatileField(ban, layout == KeyboardHook.Layout.COMPACT_112 ? "r" : "j", boolean.class);
             endMouse = staticMethod(touch, "l", void.class);
         } else {
             contactCode = method(contact, "c", int.class);
@@ -297,7 +297,7 @@ final class MouseIdleHook {
         // Intercept before the native handler can forward BACK/FORWARD to the game.
         // Match its game/screen guards; never reserve keys in unrelated applications.
         try {
-            Class<?> gameState = loader.loadClass(compact ? "q63" : (namedKeyboard ? "xc0.a" : "wg0.a"));
+            Class<?> gameState = loader.loadClass(compact ? layout.gameState() : (namedKeyboard ? "xc0.a" : "wg0.a"));
             Method getGameState = compact
                     ? staticMethod(gameState, "a", gameState)
                     : method(gameState, namedKeyboard ? "m" : "j", gameState);
