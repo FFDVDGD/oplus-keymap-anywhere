@@ -123,7 +123,8 @@ final class SliderView extends View {
             post(() -> { if (binding == target) bind(code, label); });
             return true;
         }
-        if (code > 0 && label != null && !label.isEmpty()) {
+        if ((code > 0 || code == SliderConfig.WHEEL_UP || code == SliderConfig.WHEEL_DOWN)
+                && label != null && !label.isEmpty()) {
             target.code = code;
             target.label = label;
             binding = null;

@@ -15,6 +15,7 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
+import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -322,8 +323,18 @@ final class MouseIdleHook {
             Method input = method(inputListener, "onInputEvent", void.class, InputEvent.class, int.class);
             intercept(input, XposedInterface.PRIORITY_DEFAULT + 20, chain -> {
                 synchronized (lock) {
-                    ShortcutKeys.Action action = shortcuts.handle((InputEvent) chain.getArg(0),
-                            releaseKey, resetKey, active);
+                    InputEvent event = (InputEvent) chain.getArg(0);
+                    // The native mouse handler skips the editor and games without mouse-look.
+                    // Capture only vertical wheel events claimed by a slider, before that split.
+                    if (event instanceof MotionEvent mouse && mouse.getActionMasked() == MotionEvent.ACTION_SCROLL
+                            && (mouse.isFromSource(InputDevice.SOURCE_MOUSE)
+                            || mouse.getToolType(mouse.getActionIndex()) == MotionEvent.TOOL_TYPE_MOUSE)) {
+                        float delta = mouse.getAxisValue(MotionEvent.AXIS_VSCROLL);
+                        if (delta != 0 && Float.isFinite(delta) && active.getAsBoolean() && isMouseAllowed()
+                                && WheelHook.scroll(delta, isEditing())) return null;
+                        return chain.proceed();
+                    }
+                    ShortcutKeys.Action action = shortcuts.handle(event, releaseKey, resetKey, active);
                     if (action == ShortcutKeys.Action.PASS) return chain.proceed();
                     try {
                         if (action == ShortcutKeys.Action.RESET) {

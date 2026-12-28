@@ -559,6 +559,13 @@ final class WheelHook implements DirectionalWheel.Backend {
         if (sliders != null) sliders.keyboard(allowed);
     }
 
+    // Called from the guarded mouse input listener with INPUT_LOCK held.
+    static boolean scroll(float delta, boolean editing) throws ReflectiveOperationException {
+        WheelHook hook = instance;
+        return hook != null && hook.ready && hook.sliders != null
+                && hook.sliders.scroll(delta, editing, hook.resetting);
+    }
+
     static boolean canReload() {
         if (instance == null) return true;
         if (instance.resetting) return false;

@@ -13,6 +13,9 @@ import static io.github.ffdvdgd.opluskeymap.DirectionalWheel.Point;
 
 /** Editor coordinates are fractions of the same full-screen window used by native keys. */
 final class SliderConfig {
+    // Local binding IDs only: zero is unbound, positive values are Android key codes.
+    static final int WHEEL_UP = -2, WHEEL_DOWN = -3;
+
     static final class End {
         float x, y;
         int code;

@@ -33,6 +33,37 @@ public class LinearSliderTest {
     }
 
     @Test
+    public void wheelUsesTapStepForEachNotchAndReleasesImmediately() throws Exception {
+        slider.scroll(true, 3, 0);
+        assertPosition(30);
+        assertTrue(slider.isIdle());
+        slider.scroll(false, 0.5f, 10);
+        assertPosition(25);
+        assertEquals(60, touches.points.get(2).x(), 0.001f);
+        assertEquals(40, touches.points.get(2).y(), 0.001f);
+        slider.scroll(false, 5, 15);
+        assertPosition(0);
+        assertFalse(slider.tick(500));
+        assertTrue(slider.isIdle());
+        assertEquals(List.of(false, false, false), touches.releases);
+    }
+
+    @Test
+    public void wheelNudgesHeldKeyWithoutReplacingContactOrCatchingUpAtLimit() throws Exception {
+        slider.key(true, true, 32, 0);
+        Object contact = touches.active;
+        assertFalse(slider.tick(1200));
+        slider.scroll(false, 2, 5000);
+        assertPosition(80);
+        assertTrue(slider.tick(5050));
+        assertPosition(85);
+        assertSame(contact, touches.active);
+        slider.key(true, false, 32, 5070);
+        assertPosition(87);
+        assertEquals(List.of(false), touches.releases);
+    }
+
+    @Test
     public void holdUsesElapsedTimeAndStopsSchedulingAtBothEnds() throws Exception {
         slider.key(true, true, 32, 1000);
         assertTrue(slider.needsTick());

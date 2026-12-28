@@ -249,18 +249,35 @@ final class SliderHook {
         return binding() && view.bind(code, label);
     }
 
+    boolean scroll(float delta, boolean nativeEditing, boolean resetting) throws ReflectiveOperationException {
+        if (!installed || !enabled || nativeEditing != editing) return false;
+        int code = delta > 0 ? SliderConfig.WHEEL_UP : SliderConfig.WHEEL_DOWN;
+        if (editing) return bind(code, delta > 0 ? "滚轮上" : "滚轮下");
+        return allowed && dispatch(code, null, Math.abs(delta), resetting);
+    }
+
     boolean key(KeyEvent event, boolean resetting) throws ReflectiveOperationException {
-        if (!installed || editing || !enabled || sliders.isEmpty()) return false;
         int code = event.getKeyCode();
-        if (code <= 0) return false;
+        return installed && !editing && enabled && code > 0 && dispatch(code, event, 0, resetting);
+    }
+
+    private boolean dispatch(int code, KeyEvent event, float notches, boolean resetting)
+            throws ReflectiveOperationException {
         for (int i = 0; i < sliders.size(); i++) {
             SliderConfig item = items.get(i);
             if (item.plus.code != code && item.minus.code != code) continue;
             if (!pkg.equals(getPackage.invoke(feature.get(null)))) return false;
-            boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
-            if (resetting || (down && event.getRepeatCount() > 0)) return true;
+            if (resetting) return true;
             LinearSlider slider = sliders.get(i);
-            slider.key(item.plus.code == code, down, code, SystemClock.uptimeMillis());
+            boolean increase = item.plus.code == code;
+            long now = SystemClock.uptimeMillis();
+            if (event == null) {
+                slider.scroll(increase, notches, now);
+            } else {
+                boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+                if (down && event.getRepeatCount() > 0) return true;
+                slider.key(increase, down, code, now);
+            }
             if (slider.needsTick() && !worker.hasCallbacks(frame)) worker.postDelayed(frame, 8);
             return true;
         }

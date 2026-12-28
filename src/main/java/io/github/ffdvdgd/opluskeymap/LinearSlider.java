@@ -46,18 +46,38 @@ final class LinearSlider {
             // Resume the remaining key without a second tap or another hold delay.
             lastMillis = nowMillis;
         } else {
-            start = backend.convert(minus);
-            end = backend.convert(plus);
-            contact = backend.down(pointer, point(position), keyCode);
+            press(keyCode);
             lastMillis = nowMillis + HOLD_MILLIS;
-            if (alive()) moveBy(step);
+            if (alive()) moveBy(increase ? step : -step);
         }
+    }
+
+    void scroll(boolean increase, float notches, long nowMillis) throws ReflectiveOperationException {
+        if (plusDown && minusDown) return;
+        long distance = Math.round(Math.min(limit, step * (double) notches));
+        if (distance <= 0) return;
+        boolean held = plusDown || minusDown;
+        if (held) {
+            tick(nowMillis);
+            // A held key at the end of the track has no pending frames. Don't replay that idle time.
+            lastMillis = Math.max(lastMillis, nowMillis);
+        } else {
+            press(pointer);
+        }
+        if (alive()) moveBy(increase ? distance : -distance);
+        if (!held) release(false);
+    }
+
+    private void press(int keyCode) throws ReflectiveOperationException {
+        start = backend.convert(minus);
+        end = backend.convert(plus);
+        contact = backend.down(pointer, point(position), keyCode);
     }
 
     boolean tick(long nowMillis) throws ReflectiveOperationException {
         if (!needsTick() || !alive()) return false;
         if (nowMillis > lastMillis) {
-            moveBy((nowMillis - lastMillis) * 100L);
+            moveBy((nowMillis - lastMillis) * (plusDown ? 100L : -100L));
             lastMillis = nowMillis;
         }
         return needsTick();
@@ -87,7 +107,7 @@ final class LinearSlider {
     }
 
     private void moveBy(long distance) throws ReflectiveOperationException {
-        long next = Math.max(0, Math.min(limit, position + (plusDown ? distance : -distance)));
+        long next = Math.max(0, Math.min(limit, position + distance));
         if (next == position) return;
         try {
             backend.move(contact, point(next));
