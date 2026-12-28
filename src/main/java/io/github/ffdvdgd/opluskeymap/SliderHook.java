@@ -20,6 +20,7 @@ import java.util.List;
 
 import io.github.libxposed.api.XposedInterface;
 
+import static io.github.ffdvdgd.opluskeymap.DirectionalWheel.Point;
 import static io.github.ffdvdgd.opluskeymap.KeyboardHook.BASE;
 import static io.github.ffdvdgd.opluskeymap.KeyboardHook.INPUT_LOCK;
 
@@ -71,6 +72,34 @@ final class SliderHook {
         after(root.getDeclaredMethod("dispatchTouchEvent", MotionEvent.class), (target, arg) -> {
             if (target == window && editing && arg != null) view.afterDispatch((MotionEvent) arg);
         });
+        // Only toolbar additions pass through this method. Restore and cancel use the view manager directly.
+        try {
+            Class<?> config = loader.loadClass("com.coloros.gamespaceui.gamefunction.model.MappingConfig");
+            Method setX = config.getDeclaredMethod("setPanelX", float.class);
+            Method setY = config.getDeclaredMethod("setPanelY", float.class);
+            String add = layout.compact() ? "g" : layout == KeyboardHook.Layout.NAMED ? "n" : "o";
+            after(panel.getDeclaredMethod(add, config), (target, draft) -> {
+                if (!editing || (target != null && target != editor) || !view.isLaidOut()) return;
+                View child = window.getChildAt(window.getChildCount() - 1);
+                if (!(child.getLayoutParams() instanceof ViewGroup.MarginLayoutParams p)
+                        || child.getClass().getMethod("getConfig").invoke(child) != draft) return;
+                Integer edgeX = (Integer) child.getClass().getMethod("getEdgeLimitHorizontal").invoke(child);
+                Integer edgeY = (Integer) child.getClass().getMethod("getEdgeLimitVertical").invoke(child);
+                child.measure(0, 0);
+                Point slot = view.placement(child).find(p.leftMargin, p.topMargin,
+                        child.getMeasuredWidth(), child.getMeasuredHeight(),
+                        edgeX == null ? 0 : edgeX, edgeY == null ? 0 : edgeY);
+                if (p.leftMargin == slot.x() && p.topMargin == slot.y()) return;
+                // Native onMeasure derives the actual key and wheel contacts from the panel origin.
+                setX.invoke(draft, slot.x());
+                setY.invoke(draft, slot.y());
+                p.leftMargin = (int) slot.x();
+                p.topMargin = (int) slot.y();
+                child.setLayoutParams(p);
+            });
+        } catch (ReflectiveOperationException error) {
+            backend.failed(error);
+        }
         // Both generations commit opacity only on Done, before hiding the editor. Cancel
         // takes the same hide path without the setter, so reloading always rolls back drafts.
         after(mapping.getDeclaredMethod("setKeyIconAlpha", int.class), (target, arg) -> {
@@ -155,11 +184,10 @@ final class SliderHook {
         prefs = context.getSharedPreferences("opluskeymap.sliders", Context.MODE_PRIVATE);
         View mainView = (View) getMain.invoke(root);
         editor = (View) getEditor.invoke(mainView);
-        View toolbar = mainView.requireViewById(context.getResources().getIdentifier("include_center", "id", context.getPackageName()));
         allowed = backend.isKeyboardAllowed();
         enabled = (Boolean) getEnabled.invoke(feature.get(null));
         items.addAll(SliderConfig.load(prefs, pkg));
-        view = new SliderView(context, toolbar, items, () -> {
+        view = new SliderView(context, mainView, items, () -> {
             try {
                 restoreStatus.invoke(editor);
             } catch (ReflectiveOperationException error) {

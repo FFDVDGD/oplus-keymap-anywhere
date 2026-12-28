@@ -11,6 +11,7 @@ import android.os.Looper;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 
 import java.util.List;
 
@@ -22,7 +23,7 @@ final class SliderView extends View {
     private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float dp = getResources().getDisplayMetrics().density;
     private final int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
-    private final View toolbar;
+    private final View main, toolbar;
     private final Runnable changed;
     private final Rect bounds = new Rect();
     private final Path buttons = new Path();
@@ -36,9 +37,10 @@ final class SliderView extends View {
     private float lastX, lastY;
     private SliderPanel panel;
 
-    SliderView(Context context, View toolbar, List<SliderConfig> items, Runnable changed) {
+    SliderView(Context context, View main, List<SliderConfig> items, Runnable changed) {
         super(context);
-        this.toolbar = toolbar;
+        this.main = main;
+        toolbar = main.requireViewById(getResources().getIdentifier("include_center", "id", context.getPackageName()));
         this.items = items;
         this.changed = changed;
         keyBackground = drawable("mapping_edit_bg");
@@ -71,25 +73,54 @@ final class SliderView extends View {
         invalidate();
     }
 
+    MappingPlacement placement(View added) {
+        MappingPlacement space = new MappingPlacement(getWidth(), getHeight(), Math.round(6 * dp));
+        if (toolbar.getGlobalVisibleRect(bounds)) {
+            space.avoid(bounds.left, bounds.top, bounds.right, bounds.bottom);
+        }
+        ViewGroup window = (ViewGroup) getParent();
+        for (int i = 0; i < window.getChildCount(); i++) {
+            View child = window.getChildAt(i);
+            if (child == this || child == main || child == added || child.getVisibility() != VISIBLE) continue;
+            // Use margins even before the next frame, e.g. when adding two wheels in succession.
+            if (child.getLayoutParams() instanceof ViewGroup.MarginLayoutParams p) {
+                space.avoid(p.leftMargin, p.topMargin, p.leftMargin + child.getMeasuredWidth(),
+                        p.topMargin + child.getMeasuredHeight());
+            }
+        }
+        for (SliderConfig item : items) {
+            Point a = point(item.minus), b = point(item.plus);
+            // Follow a diagonal track in short sections rather than blocking the entire diagonal's box.
+            float dx = b.x() - a.x(), dy = b.y() - a.y(), r = 18 * dp;
+            int count = Math.max(1, (int) Math.ceil(Math.min(Math.abs(dx), Math.abs(dy)) / (32 * dp)));
+            for (int i = 0; i < count; i++) {
+                float x = a.x() + dx * i / count, y = a.y() + dy * i / count;
+                space.avoid(x + Math.min(0, dx / count) - r, y + Math.min(0, dy / count) - r,
+                        x + Math.max(0, dx / count) + r, y + Math.max(0, dy / count) + r);
+            }
+            for (End end : new End[] {item.minus, item.plus}) {
+                Point p = point(end), cap = beside(p, a, b, 52);
+                float half = end.code == 0 ? 31 * dp : capWidth(end, a, b) / 2;
+                for (Point center : new Point[] {p, cap}) {
+                    float x = clamp(center.x(), half, getWidth() - half);
+                    space.avoid(x - half, center.y() - r, x + half, center.y() + r);
+                }
+            }
+            Point remove = beside(a.midpoint(b), a, b, -42);
+            space.avoid(remove.x() - r, remove.y() - r, remove.x() + r, remove.y() + r);
+        }
+        return space;
+    }
+
     private void add() {
         if (getHeight() == 0 || getWidth() == 0) return;
-        float x = 0.5f, y = 0.5f;
-        float half = Math.min(82 * dp / getHeight(), 0.21f);
-        // The assistant opens a draggable panel at the top centre. Keep new handles accessible.
-        if (toolbar.getGlobalVisibleRect(bounds) && bounds.bottom > (y - half) * getHeight()) {
-            if (bounds.right + 120 * dp < getWidth()) x = (bounds.right + 60 * dp) / getWidth();
-            else if (bounds.left > 120 * dp) x = (bounds.left - 60 * dp) / getWidth();
-            else y = Math.min(1 - half - 24 * dp / getHeight(), bounds.bottom / (float) getHeight() + half + 24 * dp / getHeight());
-        }
-        // If another slider still occupies the insertion point, try the next free column.
-        float spacing = 108 * dp / getWidth();
-        float direction = x < 0.5f ? -1 : 1;
-        for (SliderConfig other : items) {
-            if (Math.abs(other.minus.x - x) >= spacing || Math.abs(other.plus.x - x) >= spacing) continue;
-            float next = x + direction * spacing;
-            if (next < spacing / 2 || next > 1 - spacing / 2) break;
-            x = next;
-        }
+        float half = Math.min(82 * dp, 0.21f * getHeight());
+        // Keep the delete handle on the left and leave room for a full-width wheel label on the right.
+        int left = Math.round(63 * dp), right = Math.round(83 * dp), top = Math.round(half + 21 * dp);
+        Point slot = placement(null).find(getWidth() / 2 - left, getHeight() / 2 - top,
+                left + right, 2 * top, 0, 0);
+        float x = (slot.x() + left) / getWidth(), y = (slot.y() + top) / getHeight();
+        half /= getHeight();
         SliderConfig item = new SliderConfig(new End(x, y + half), new End(x, y - half));
         items.add(item);
         select(item);
