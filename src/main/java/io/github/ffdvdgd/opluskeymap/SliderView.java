@@ -4,8 +4,9 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Rect;
-import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.os.Looper;
 import android.view.MotionEvent;
 import android.view.View;
@@ -24,6 +25,8 @@ final class SliderView extends View {
     private final View toolbar;
     private final Runnable changed;
     private final Rect bounds = new Rect();
+    private final Path buttons = new Path();
+    private final Drawable keyBackground, close;
     private final List<SliderConfig> items;
     private SliderConfig selected;
     private volatile End binding;
@@ -38,9 +41,15 @@ final class SliderView extends View {
         this.toolbar = toolbar;
         this.items = items;
         this.changed = changed;
+        keyBackground = drawable("mapping_edit_bg");
+        close = drawable("combine_mapping_close");
         pen.setTextAlign(Paint.Align.CENTER);
-        pen.setTypeface(Typeface.DEFAULT_BOLD);
         pen.setStrokeCap(Paint.Cap.ROUND);
+    }
+
+    private Drawable drawable(String name) {
+        int id = getResources().getIdentifier(name, "drawable", getContext().getPackageName());
+        return id == 0 ? null : getContext().getDrawable(id).mutate();
     }
 
     void edit(View editor) {
@@ -73,7 +82,7 @@ final class SliderView extends View {
             else y = Math.min(1 - half - 24 * dp / getHeight(), bounds.bottom / (float) getHeight() + half + 24 * dp / getHeight());
         }
         // If another slider still occupies the insertion point, try the next free column.
-        float spacing = 96 * dp / getWidth();
+        float spacing = 108 * dp / getWidth();
         float direction = x < 0.5f ? -1 : 1;
         for (SliderConfig other : items) {
             if (Math.abs(other.minus.x - x) >= spacing || Math.abs(other.plus.x - x) >= spacing) continue;
@@ -161,48 +170,89 @@ final class SliderView extends View {
 
     private void drawSlider(Canvas canvas, SliderConfig item) {
         Point a = point(item.minus), b = point(item.plus);
+        boolean active = item == selected;
+        buttons.rewind();
         if (panel != null) {
-            int color = item == selected ? panel.accent : 0xbbffffff;
-            pen.setColor(0x990d1823);
-            pen.setStrokeWidth(7 * dp);
-            canvas.drawLine(a.x(), a.y(), b.x(), b.y(), pen);
-            pen.setColor(color);
-            pen.setStrokeWidth(3 * dp);
-            canvas.drawLine(a.x(), a.y(), b.x(), b.y(), pen);
-            button(canvas, a, "−", 15, color, 0xe6203043);
-            button(canvas, b, "+", 15, color, 0xe6203043);
-            if (item == selected) {
+            button(canvas, a, "−", 15 * dp, 15 * dp, 20, active);
+            button(canvas, b, "+", 15 * dp, 15 * dp, 20, active);
+            if (active) {
                 Point middle = a.midpoint(b);
-                button(canvas, middle, "⋮", 10, color, 0xee203043);
-                button(canvas, beside(middle, a, b, -42), "×", 12, Color.WHITE, 0xffdc4348);
+                button(canvas, middle, "⋮", 10 * dp, 10 * dp, 14, true);
+                Point delete = beside(middle, a, b, -42);
+                if (close != null) {
+                    int x = Math.round(delete.x()), y = Math.round(delete.y()), r = Math.round(12 * dp);
+                    close.setBounds(x - r, y - r, x + r, y + r);
+                    close.draw(canvas);
+                } else button(canvas, delete, "×", 12 * dp, 12 * dp, 16, true);
             }
         }
-        cap(canvas, item.minus, panel == null ? a : beside(a, a, b, 44));
-        cap(canvas, item.plus, panel == null ? b : beside(b, a, b, 44));
+        cap(canvas, item.minus, a, a, b);
+        cap(canvas, item.plus, b, a, b);
+
+        // Clip at the rims, not the centres: the host's key backgrounds are translucent.
+        canvas.save();
+        canvas.clipOutPath(buttons);
+        pen.setColor(0x66000000);
+        pen.setStrokeWidth((active ? 4 : 3) * dp);
+        canvas.drawLine(a.x(), a.y(), b.x(), b.y(), pen);
+        pen.setColor(active ? panel.accent : Color.WHITE);
+        pen.setStrokeWidth((active ? 2.4f : 1.6f) * dp);
+        canvas.drawLine(a.x(), a.y(), b.x(), b.y(), pen);
+        canvas.restore();
     }
 
-    private void cap(Canvas canvas, End end, Point p) {
-        if (panel == null && end.code == 0) return;
+    private float capWidth(End end, Point a, Point b) {
+        pen.setTextSize(14 * dp);
+        float width = pen.measureText(binding == end ? "按键" : end.label) + 20 * dp;
+        float space = (float) Math.hypot(b.x() - a.x(), b.y() - a.y()) - 10 * dp;
+        return clamp(width, 36 * dp, Math.min(space, 62 * dp));
+    }
+
+    private void cap(Canvas canvas, End end, Point p, Point a, Point b) {
+        if (panel == null && end.code == 0) {
+            pen.setColor(Color.WHITE);
+            canvas.drawCircle(p.x(), p.y(), 3 * dp, pen);
+            return;
+        }
+        float half = capWidth(end, a, b) / 2;
         String label = binding == end ? "按键" : end.code == 0 ? "?" : end.label;
-        button(canvas, p, label, 19, binding == end ? panel.accent : 0xd9ffffff,
-                binding == end ? 0xff25313b : 0xb5242b33);
+        button(canvas, panel == null ? p : beside(p, a, b, 52), label, half, 18 * dp, 14, binding == end);
     }
 
-    private void button(Canvas canvas, Point p, String text, int radius, int border, int fill) {
-        pen.setColor(border);
-        canvas.drawCircle(p.x(), p.y(), radius * dp, pen);
-        pen.setColor(fill);
-        canvas.drawCircle(p.x(), p.y(), (radius - 1.5f) * dp, pen);
+    private void button(Canvas canvas, Point p, String text, float half, float radius, int size, boolean active) {
+        float x = clamp(p.x(), half, getWidth() - half), y = clamp(p.y(), radius, getHeight() - radius);
+        bounds.set(Math.round(x - half), Math.round(y - radius), Math.round(x + half), Math.round(y + radius));
+        buttons.addRoundRect(bounds.left, bounds.top, bounds.right, bounds.bottom, radius, radius, Path.Direction.CW);
+        if (keyBackground != null) {
+            keyBackground.setState(active ? ENABLED_STATE_SET : EMPTY_STATE_SET);
+            keyBackground.setBounds(bounds);
+            keyBackground.draw(canvas);
+        } else {
+            pen.setColor(0x66000000);
+            canvas.drawRoundRect(x - half, y - radius, x + half, y + radius, radius, radius, pen);
+            pen.setStyle(Paint.Style.STROKE);
+            pen.setStrokeWidth(1.6f * dp);
+            pen.setColor(active ? panel.accent : Color.WHITE);
+            canvas.drawRoundRect(x - half, y - radius, x + half, y + radius, radius, radius, pen);
+            pen.setStyle(Paint.Style.FILL);
+        }
         pen.setColor(Color.WHITE);
-        pen.setTextSize((radius == 19 ? 15 : radius == 10 ? 14 : 19) * dp);
+        pen.setTextSize(size * dp);
         float width = pen.measureText(text);
-        float maxWidth = (radius * 2 - 12) * dp;
+        float maxWidth = 2 * half - 10 * dp;
         if (width > maxWidth) pen.setTextSize(pen.getTextSize() * maxWidth / width);
-        canvas.drawText(text, p.x(), p.y() - (pen.ascent() + pen.descent()) / 2, pen);
+        canvas.drawText(text, x, y - (pen.ascent() + pen.descent()) / 2, pen);
     }
 
     private boolean hit(Point p, float x, float y) {
         return Math.hypot(p.x() - x, p.y() - y) <= 21 * dp;
+    }
+
+    private boolean hitCap(End end, Point p, Point a, Point b, float x, float y) {
+        Point center = beside(p, a, b, 52);
+        float half = capWidth(end, a, b) / 2;
+        float dx = Math.abs(x - clamp(center.x(), half, getWidth() - half));
+        return Math.hypot(Math.max(0, dx - half + 18 * dp), center.y() - y) <= 21 * dp;
     }
 
     private boolean begin(SliderConfig item, float x, float y) {
@@ -216,9 +266,12 @@ final class SliderView extends View {
         if (hit(a, x, y) || hit(b, x, y)) {
             select(item);
             handle = t < 0.5f ? item.minus : item.plus;
-        } else if (hit(beside(a, a, b, 44), x, y) || hit(beside(b, a, b, 44), x, y)) {
+        } else if (hitCap(item.minus, a, a, b, x, y)) {
             select(item);
-            binding = hit(beside(a, a, b, 44), x, y) ? item.minus : item.plus;
+            binding = item.minus;
+        } else if (hitCap(item.plus, b, a, b, x, y)) {
+            select(item);
+            binding = item.plus;
         } else if (Math.hypot(x - a.x() - t * dx, y - a.y() - t * dy) < 15 * dp) {
             select(item);
         } else return false;
