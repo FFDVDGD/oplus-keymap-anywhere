@@ -24,6 +24,7 @@ Hook、服务连接和按键处理使用 Java，位于 `src/main/java/io/github/
 | `DirectionalWheel` | 新增轮盘各自的方向、修饰键和移动任务状态 |
 | `SliderHook`、`SliderConfig` | 滑杆编辑会话、按游戏存取配置、按键分发与移动调度 |
 | `SliderPanel`、`SliderView` | 键位工具栏、滑杆属性、端点拖动、绑键和键帽显示 |
+| `MappingPlacement` | 仅在工具栏新增映射时，为原生控件和滑杆查找靠近默认位置的空位 |
 | `LinearSlider` | 单条滑杆的点按、连续移动、双键暂停和触点释放 |
 | `SettingsApp` | LSPosed 服务连接、配置读写、向游戏助手发送操作请求 |
 | `SettingsPage.kt` | Miuix 主题与共用布局、服务状态、Activity 原生快捷键分发 |
